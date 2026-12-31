@@ -1,0 +1,54 @@
+name: iOS retry test
+on:
+  push:
+    branches: [ "test/ios-screenshot-retry" ]
+jobs:
+  sample:
+    runs-on: macos-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { n: 1, model: "iPhone 17 Pro Max" }
+          - { n: 2, model: "iPad Pro 13-inch (M5)" }
+          - { n: 3, model: "iPhone 17 Pro Max" }
+          - { n: 4, model: "iPad Pro 13-inch (M5)" }
+          - { n: 5, model: "iPhone 17 Pro Max" }
+    steps:
+      - uses: maxim-lobanov/setup-xcode@v1.7.0
+        with:
+          xcode-version: latest-stable
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          cache: true
+          flutter-version-file: pubspec.yaml
+      - run: cd ./iOS && flutter pub get && pod install --repo-update
+      - run: flutter build ios --simulator --debug --no-pub --target=test_integration/screenshots.dart
+      - uses: futureware-tech/simulator-action@v6
+        id: sim
+        with:
+          model: ${{ matrix.model }}
+          wait_for_boot: true
+      - name: Sample fresh boots
+        shell: bash
+        env:
+          DEVICE_NAME: ${{ matrix.model }}
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          # On a hang, show what the app itself logged before it is stopped
+          perl -0pi -e 's/(  kill -- "-\$group")/  echo "DIAG running: \$(xcrun simctl spawn "\$UDID" launchctl list | grep -c "\$bundle_id")"\n  xcrun simctl spawn "\$UDID" log show --last 6m --style compact --predicate "processImagePath ENDSWITH \\"Runner\\"" | grep -i "Dart VM service" | sed "s|http.*|<address>|;s|^|DIAG log: |" || echo "DIAG log: no address"\n$1/' scripts/ios-screenshots.sh
+          grep -n DIAG scripts/ios-screenshots.sh
+          bad=0
+          for i in 1 2 3 4 5; do
+            if [ $i -gt 1 ]; then
+              xcrun simctl shutdown "$UDID"; xcrun simctl erase "$UDID"; xcrun simctl boot "$UDID"
+              xcrun simctl bootstatus "$UDID" > /dev/null
+            fi
+            rm -rf screenshots; start=$(date +%s); status=0
+            ./scripts/ios-screenshots.sh "$UDID" || status=$?
+            echo "SAMPLE $i exit=$status seconds=$(($(date +%s)-start)) shots=$(ls screenshots 2> /dev/null | wc -l)"
+            [ $status = 0 ] || bad=1
+          done
+          exit $bad
